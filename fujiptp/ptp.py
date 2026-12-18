@@ -52,6 +52,9 @@ class PTPError(Exception):
 class PTPFramingError(usb.core.USBError):
     """The PTP stream is out of step: drop the session and reconnect."""
 
+    def __str__(self):
+        return self.strerror  # pyusb's USBError would show "[Errno None] ..."
+
 
 class Reader:
     """Little-endian cursor over a PTP data payload."""
