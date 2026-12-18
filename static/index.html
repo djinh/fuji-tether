@@ -210,7 +210,15 @@ async function setSetting(s, value, sel) {
 $("shutter").onclick = async () => {
   if (state.busy) return;
   const bulb = $("bulb").classList.contains("show");
-  const body = bulb ? { bulb_seconds: parseFloat($("bulb-s").value) } : {};
+  let body = {};
+  if (bulb) {
+    const secs = Number($("bulb-s").value);
+    if ($("bulb-s").value.trim() === "" || !Number.isFinite(secs) || secs <= 0) {
+      say("Enter the bulb time in seconds (a number above 0)", true);
+      return;
+    }
+    body = { bulb_seconds: secs };
+  }
   state.busy = true;
   $("shutter").classList.add("busy");
   say(bulb ? `Exposing for ${body.bulb_seconds} s…` : "Capturing…");

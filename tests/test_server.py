@@ -97,7 +97,7 @@ def test_capture_rejects_json_list_body(monkeypatch):
     assert resp.get_json() == {"error": "the body must be a JSON object"}
 
 
-@pytest.mark.parametrize("bulb", ["5", True])
+@pytest.mark.parametrize("bulb", ["5", True, 0, -1])
 def test_capture_rejects_invalid_bulb_seconds(monkeypatch, bulb):
     class FakeCamera:
         def capture(self, bulb_seconds=None):
@@ -107,6 +107,45 @@ def test_capture_rejects_invalid_bulb_seconds(monkeypatch, bulb):
     resp = server.app.test_client().post("/api/capture", json={"bulb_seconds": bulb})
     assert resp.status_code == 400
     assert resp.get_json() == {"error": "bulb exposure must be between 0 and 3600 s"}
+
+
+class FakeLiveView:
+    def __init__(self):
+        self.called = False
+
+    def frames(self):
+        self.called = True
+        yield b"x"
+
+
+@pytest.mark.parametrize("sec_fetch_site", ["same-origin", "same-site", "none", None])
+def test_liveview_allows_same_or_missing_site(monkeypatch, sec_fetch_site):
+    fake = FakeLiveView()
+    monkeypatch.setattr(server, "liveview", fake)
+    headers = {} if sec_fetch_site is None else {"Sec-Fetch-Site": sec_fetch_site}
+    resp = server.app.test_client().get("/api/liveview.mjpg", headers=headers)
+    assert resp.status_code == 200
+    resp.get_data()
+    assert fake.called
+
+
+def test_liveview_rejects_cross_site(monkeypatch):
+    fake = FakeLiveView()
+    monkeypatch.setattr(server, "liveview", fake)
+    resp = server.app.test_client().get(
+        "/api/liveview.mjpg", headers={"Sec-Fetch-Site": "cross-site"})
+    assert resp.status_code == 403
+    assert resp.get_json() == {"error": "live view can't be started from another site"}
+    resp.get_data()
+    assert not fake.called
+
+
+def test_ui_shutter_validates_bulb_value():
+    with open(os.path.join(server.ROOT, "static", "index.html"), encoding="utf-8") as f:
+        source = f.read()
+    handler = source[source.index('$("shutter").onclick'):source.index("// --- live view")]
+    assert "Number.isFinite" in handler
+    assert "Enter the bulb time in seconds (a number above 0)" in handler
 
 
 def test_settings_rejects_form_body(monkeypatch):
