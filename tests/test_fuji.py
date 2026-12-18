@@ -8,7 +8,8 @@ import usb.core
 from fujiptp import fuji
 from fujiptp.fuji import (CameraError, FujiCamera, OP_TerminateOpenCapture,
                           RC_DeviceBusy, release_from_gvfs)
-from fujiptp.ptp import OP_SetDevicePropValue, PTPError
+from fujiptp.ptp import (OP_GetDevicePropDesc, OP_GetObject,
+                         OP_SetDevicePropValue, PTPError, PTPFramingError)
 
 
 class FakePTP:
@@ -179,3 +180,88 @@ def test_connect_fails_fast_when_not_plugged_in(monkeypatch):
     with pytest.raises(CameraError, match="no PTP camera found on USB"):
         cam.connect()
     assert attempts == 1 and sleeps == []
+
+
+def test_call_drops_connection_on_ptp_framing_error():
+    class ClosingPTP:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    cam, fake = FujiCamera(), ClosingPTP()
+    cam.ptp, cam.liveview = fake, True
+
+    def fail(ptp):
+        raise PTPFramingError("short PTP container header (4 bytes)")
+
+    with pytest.raises(CameraError, match="USB error: short PTP container header") as exc:
+        cam._call(fail)
+
+    assert isinstance(exc.value.__cause__, PTPFramingError)
+    assert fake.closed is True
+    assert cam.ptp is None
+    assert cam.liveview is False
+
+
+def test_liveview_frame_does_not_swallow_ptp_framing_error(monkeypatch):
+    monkeypatch.setattr(fuji.time, "sleep", lambda _: None)
+
+    class LiveViewPTP:
+        def __init__(self):
+            self.get_calls = 0
+            self.closed = False
+
+        def object_handles(self, sid=0xFFFFFFFF, fmt=0, parent=0):
+            return [1]
+
+        def get_object(self, handle):
+            self.get_calls += 1
+            if self.get_calls == 1:
+                raise PTPError(OP_GetObject, 0x200F)  # swallowed by grab()
+            raise PTPFramingError("truncated PTP container: got 100 of 1000 bytes")
+
+        def delete_object(self, handle):
+            raise AssertionError("delete_object should not be called")
+
+        def close(self):
+            self.closed = True
+
+    cam, fake = FujiCamera(), LiveViewPTP()
+    cam.ptp, cam.liveview = fake, True
+
+    with pytest.raises(CameraError, match="USB error: truncated PTP container") as exc:
+        cam.liveview_frame(timeout=2.0)
+
+    assert isinstance(exc.value.__cause__, PTPFramingError)
+    assert fake.get_calls == 2
+    assert fake.closed is True
+    assert cam.ptp is None
+    assert cam.liveview is False
+
+
+def test_settings_does_not_swallow_ptp_framing_error():
+    class SettingsPTP:
+        def __init__(self):
+            self.calls = 0
+            self.closed = False
+
+        def prop_desc(self, code):
+            self.calls += 1
+            if self.calls == 1:
+                raise PTPError(OP_GetDevicePropDesc, 0x200A)  # skipped by settings()
+            raise PTPFramingError("invalid PTP container length (4)")
+
+        def close(self):
+            self.closed = True
+
+    cam, fake = FujiCamera(), SettingsPTP()
+    cam.ptp = fake
+
+    with pytest.raises(CameraError, match="USB error: invalid PTP container length") as exc:
+        cam.settings()
+
+    assert isinstance(exc.value.__cause__, PTPFramingError)
+    assert fake.calls == 2
+    assert fake.closed is True
+    assert cam.ptp is None

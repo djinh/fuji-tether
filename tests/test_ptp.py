@@ -3,8 +3,10 @@ import struct
 import threading
 
 import pytest
+import usb.core
 
-from fujiptp.ptp import CMD, DATA, OP_GetObject, PTPDevice, PTPError, RC_OK, RESP
+from fujiptp.ptp import (CMD, DATA, OP_GetObject, PTPDevice, PTPError,
+                         PTPFramingError, RC_OK, RESP)
 
 
 class FakeEndpoint:
@@ -52,21 +54,35 @@ def test_transaction_skips_zlp_after_exact_transfer_size_data():
     assert ptp.ep_out.writes[0][:8] == struct.pack("<IHH", 16, CMD, OP_GetObject)
 
 
-def test_read_container_bounded_empty_reads_raises_ptp_error():
+def test_read_container_bounded_empty_reads_raises_framing_error():
     ptp = _make_ptp([b""] * 10)
-    with pytest.raises(PTPError, match="short PTP container header"):
+    with pytest.raises(PTPFramingError, match="short PTP container header") as exc:
         ptp._read_container()
+    assert isinstance(exc.value, usb.core.USBError)
+    assert not isinstance(exc.value, PTPError)
     assert ptp.ep_in.read_calls == 4
 
 
-def test_read_container_short_header_raises_ptp_error():
+def test_read_container_short_header_raises_framing_error():
     ptp = _make_ptp([b"\x01\x02\x03\x04"])
-    with pytest.raises(PTPError, match="short PTP container header"):
+    with pytest.raises(PTPFramingError, match="short PTP container header") as exc:
         ptp._read_container()
+    assert isinstance(exc.value, usb.core.USBError)
+    assert not isinstance(exc.value, PTPError)
 
 
-def test_read_container_truncated_empty_intermediate_read_raises_ptp_error():
+def test_read_container_invalid_length_raises_framing_error():
+    ptp = _make_ptp([_container(RESP, RC_OK, 1, length=4)])
+    with pytest.raises(PTPFramingError, match="invalid PTP container length") as exc:
+        ptp._read_container()
+    assert isinstance(exc.value, usb.core.USBError)
+    assert not isinstance(exc.value, PTPError)
+
+
+def test_read_container_truncated_empty_intermediate_read_raises_framing_error():
     first_chunk = _container(DATA, OP_GetObject, 1, b"x" * 88, length=1000)
     ptp = _make_ptp([first_chunk, b""])
-    with pytest.raises(PTPError, match="truncated PTP container"):
+    with pytest.raises(PTPFramingError, match="truncated PTP container") as exc:
         ptp._read_container()
+    assert isinstance(exc.value, usb.core.USBError)
+    assert not isinstance(exc.value, PTPError)
