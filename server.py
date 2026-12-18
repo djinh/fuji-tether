@@ -13,6 +13,7 @@ from datetime import datetime
 from flask import Flask, Response, abort, jsonify, request, send_file
 from PIL import Image
 
+from fujiptp.atomic import atomic_write
 from fujiptp.fuji import CameraError, FujiCamera
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -136,8 +137,7 @@ def capture():
     saved = []
     for name, data in files:
         fname = f"{stamp}_{name}"
-        with open(os.path.join(CAPTURES, fname), "wb") as f:
-            f.write(data)
+        atomic_write(os.path.join(CAPTURES, fname), lambda f, d=data: f.write(d))
         saved.append(photo_entry(fname))
     return jsonify({"photos": saved})
 
@@ -220,7 +220,7 @@ def thumb(name):
         img.draft("RGB", (480, 480))  # cheap DCT downscale while decoding
         img = img.convert("RGB")
         img.thumbnail((480, 480))
-        img.save(cached, "JPEG", quality=80)
+        atomic_write(cached, lambda f: img.save(f, format="JPEG", quality=80))
     return send_file(cached, mimetype="image/jpeg", max_age=86400)
 
 
