@@ -43,9 +43,9 @@ TYPE_STR = 0xFFFF
 
 
 class PTPError(Exception):
-    def __init__(self, op, code):
+    def __init__(self, op, code, msg=None):
         self.op, self.code = op, code
-        super().__init__(f"op 0x{op:04x} failed: 0x{code:04x} "
+        super().__init__(msg or f"op 0x{op:04x} failed: 0x{code:04x} "
                          f"{RESPONSE_NAMES.get(code, '')}")
 
 
@@ -148,8 +148,16 @@ class PTPDevice:
     # --- low level -------------------------------------------------------
 
     def _read_container(self):
-        buf = bytes(self.ep_in.read(1 << 20, self.timeout))
+        buf = b""
+        for _ in range(4):
+            buf = bytes(self.ep_in.read(1 << 20, self.timeout))
+            if buf:
+                break
+        if len(buf) < 12:
+            raise PTPError(0, 0, f"short PTP container header ({len(buf)} bytes)")
         length, ctype, code, tid = struct.unpack_from("<IHHI", buf)
+        if length < 12:
+            raise PTPError(code, 0, f"invalid PTP container length ({length})")
         chunks, got = [buf], len(buf)
         while got < length:
             # Large objects (55 MB RAFs) must be read in bounded chunks or
@@ -157,7 +165,8 @@ class PTPDevice:
             chunk = bytes(self.ep_in.read(min(length - got + 512, 1 << 20),
                                           self.timeout))
             if not chunk:
-                break
+                raise PTPError(code, 0,
+                               f"truncated PTP container: got {got} of {length} bytes")
             chunks.append(chunk)
             got += len(chunk)
         buf = b"".join(chunks)

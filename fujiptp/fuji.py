@@ -121,9 +121,14 @@ def release_from_gvfs():
         return False
     roots = {w for line in out.splitlines() for w in line.split()
              if w.startswith("gphoto2://") and w.endswith("/")}
+    released = False
     for uri in roots:
-        subprocess.run(["gio", "mount", "-u", uri], capture_output=True, timeout=10)
-    return bool(roots)
+        try:
+            subprocess.run(["gio", "mount", "-u", uri], capture_output=True, timeout=10)
+            released = True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return released
 
 
 class FujiCamera:
@@ -146,6 +151,7 @@ class FujiCamera:
             if self.ptp:
                 return
             last = None
+            was_reset = False
             for attempt in range(3):
                 try:
                     self._open()
@@ -162,13 +168,17 @@ class FujiCamera:
                                 dev.reset()
                             except usb.core.USBError:
                                 pass
+                            was_reset = True
                     time.sleep(1.5)
                 except PTPError as e:  # e.g. busy right after power-on
                     last = e
                     self._drop()
                     time.sleep(1.5)
-                except RuntimeError as e:  # not plugged in
-                    raise CameraError(str(e))
+                except RuntimeError as e:  # not plugged in (or re-enumerating)
+                    if not was_reset:
+                        raise CameraError(str(e))
+                    last = e
+                    time.sleep(1.5)
             raise CameraError(f"could not connect to camera: {last}")
 
     def _open(self):
@@ -192,9 +202,13 @@ class FujiCamera:
 
     def disconnect(self):
         with self.lock:
-            if self.ptp and self.liveview:
-                self._try(OP_TerminateOpenCapture, (0,))
-            self._drop()
+            try:
+                if self.ptp and self.liveview:
+                    self._try(OP_TerminateOpenCapture, (0,))
+            except usb.core.USBError:
+                pass
+            finally:
+                self._drop()
 
     def _try(self, op, params=()):
         try:
@@ -251,7 +265,7 @@ class FujiCamera:
         def write(ptp):
             self._pause_liveview(ptp)
             try:
-                ptp.set_prop(code, dtype, value)
+                busy_retry(lambda: ptp.set_prop(code, dtype, value))
             except PTPError as e:
                 raise CameraError(f"camera refused {label} = {fmt(value)} "
                                   f"(check the physical dial/ring): {e}")
