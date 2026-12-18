@@ -218,15 +218,25 @@ $("shutter").onclick = async () => {
 };
 
 // --- live view ------------------------------------------------------------
-let lvOn = false;
+let lvOn = false, lvToken = 0, lvTimer = null;
 $("lv-toggle").onclick = () => setLiveView(!lvOn);
+function retryLiveView(token) {
+  clearTimeout(lvTimer);
+  say("Live view interrupted, retrying…", true);
+  lvTimer = setTimeout(() => { if (lvOn && token === lvToken) setLiveView(true); }, 2000);
+}
 function setLiveView(on) {
   lvOn = on;
+  const token = ++lvToken;
+  clearTimeout(lvTimer);
   const img = $("lv-img");
   if (on) {
     img.src = "/api/liveview.mjpg?t=" + Date.now();
     img.hidden = false;
     $("lv-ph").hidden = true;
+    lvTimer = setTimeout(() => {
+      if (lvOn && token === lvToken && img.naturalWidth === 0) retryLiveView(token);
+    }, 12000);
   } else {
     img.removeAttribute("src"); // closes the stream; server stops live view after a few s
     img.hidden = true;
@@ -235,7 +245,7 @@ function setLiveView(on) {
   $("lv-toggle").textContent = on ? "Stop live view" : "Start live view";
 }
 $("lv-img").onerror = () => {
-  if (lvOn) { say("Live view interrupted, retrying…", true); setTimeout(() => lvOn && setLiveView(true), 2000); }
+  if (lvOn) retryLiveView(lvToken);
 };
 document.addEventListener("visibilitychange", () => { if (document.hidden && lvOn) setLiveView(false); });
 

@@ -285,6 +285,8 @@ class FujiCamera:
                     if ptp.object_handles(LIVE):
                         break
                     time.sleep(0.2)
+            else:
+                raise CameraError("live view did not start: camera stayed busy")
             self.liveview = True
         self._call(start)
 
