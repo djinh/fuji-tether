@@ -71,18 +71,43 @@ def test_stall_stop_with_no_frames():
     assert cam.stopped.wait(timeout=1.0)
 
 
-def test_stall_stop_after_last_new_frame():
+def test_stream_continues_past_stall_stop_after_first_frame():
     cam = FakeCam([b"frame-1"])
     lv = LiveView(cam)
-    lv.STALL_STOP = 1.4
-    lv.IDLE_STOP = 2.0
+    lv.STALL_STOP = 0.3
+    lv.IDLE_STOP = 2.5
+    gen = lv.frames()
     try:
         t0 = time.monotonic()
-        frames = list(lv.frames())
-        elapsed = time.monotonic() - t0
-        assert frames == [b"frame-1", b"frame-1"]
-        assert 1.3 <= elapsed <= 2.2
+        assert next(gen) == b"frame-1"
+        assert next(gen) == b"frame-1"
+        assert next(gen) == b"frame-1"
+        assert time.monotonic() - t0 > lv.STALL_STOP * 3
     finally:
+        gen.close()
+        lv.IDLE_STOP = 0.1
+        assert cam.stopped.wait(timeout=1.0)
+
+
+def test_new_frames_delivered_after_stall_stop():
+    cam = FakeCam([b"frame-1"])
+    lv = LiveView(cam)
+    lv.STALL_STOP = 0.3
+    lv.IDLE_STOP = 2.5
+    gen = lv.frames()
+    try:
+        t0 = time.monotonic()
+        assert next(gen) == b"frame-1"
+        assert next(gen) == b"frame-1"  # keepalive after ~1.0 s, past STALL_STOP
+        assert time.monotonic() - t0 > lv.STALL_STOP
+        t1 = time.monotonic()
+        cam.queue.put(b"frame-2")
+        assert next(gen) == b"frame-2"
+        cam.queue.put(b"frame-3")
+        assert next(gen) == b"frame-3"
+        assert time.monotonic() - t1 < 0.5
+    finally:
+        gen.close()
         lv.IDLE_STOP = 0.1
         assert cam.stopped.wait(timeout=1.0)
 
