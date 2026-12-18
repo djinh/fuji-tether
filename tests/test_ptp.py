@@ -86,3 +86,12 @@ def test_read_container_truncated_empty_intermediate_read_raises_framing_error()
         ptp._read_container()
     assert isinstance(exc.value, usb.core.USBError)
     assert not isinstance(exc.value, PTPError)
+
+
+@pytest.mark.skipif(hasattr(usb.core, "__file__"), reason="tests stubbed usb.core.USBError")
+def test_stub_usb_error_matches_pyusb():
+    err = usb.core.USBError("boom", errno=5)
+    assert isinstance(err, OSError)
+    assert err.strerror == "boom"
+    assert err.errno == 5
+    assert str(err) == "[Errno 5] boom"
