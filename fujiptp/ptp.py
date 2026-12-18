@@ -49,6 +49,13 @@ class PTPError(Exception):
                          f"{RESPONSE_NAMES.get(code, '')}")
 
 
+class PTPFramingError(usb.core.USBError):
+    """The PTP stream is out of step: drop the session and reconnect."""
+
+    def __str__(self):
+        return self.strerror  # pyusb's USBError would show "[Errno None] ..."
+
+
 class Reader:
     """Little-endian cursor over a PTP data payload."""
 
@@ -148,8 +155,16 @@ class PTPDevice:
     # --- low level -------------------------------------------------------
 
     def _read_container(self):
-        buf = bytes(self.ep_in.read(1 << 20, self.timeout))
+        buf = b""
+        for _ in range(4):
+            buf = bytes(self.ep_in.read(1 << 20, self.timeout))
+            if buf:
+                break
+        if len(buf) < 12:
+            raise PTPFramingError(f"short PTP container header ({len(buf)} bytes)")
         length, ctype, code, tid = struct.unpack_from("<IHHI", buf)
+        if length < 12:
+            raise PTPFramingError(f"invalid PTP container length ({length})")
         chunks, got = [buf], len(buf)
         while got < length:
             # Large objects (55 MB RAFs) must be read in bounded chunks or
@@ -157,7 +172,8 @@ class PTPDevice:
             chunk = bytes(self.ep_in.read(min(length - got + 512, 1 << 20),
                                           self.timeout))
             if not chunk:
-                break
+                raise PTPFramingError(
+                    f"truncated PTP container: got {got} of {length} bytes")
             chunks.append(chunk)
             got += len(chunk)
         buf = b"".join(chunks)
