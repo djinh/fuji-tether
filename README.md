@@ -53,6 +53,15 @@ switched on. It is disabled on this Pi with
 There is no authentication: anyone who can reach port 80 on your network can
 control the camera and delete captures.
 
+## Tests
+
+```sh
+pip install -r requirements.txt -r requirements-dev.txt
+python3 -m pytest -q
+```
+
+The tests use fakes and do not need a camera.
+
 ## Layout
 
 - `fujiptp/ptp.py`: generic PTP-over-USB transport (pyusb)

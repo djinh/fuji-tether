@@ -29,6 +29,7 @@ class LiveView:
     number of browsers can share a single camera stream."""
 
     IDLE_STOP = 3.0  # seconds without viewers before live view is closed
+    STALL_STOP = 10.0  # seconds without a new frame before ending a stream
 
     def __init__(self, cam):
         self.cam = cam
@@ -59,6 +60,8 @@ class LiveView:
 
     def frames(self):
         seq = None
+        last_frame = None
+        last_new = time.monotonic()
         while True:
             with self.cond:
                 self.last_viewer = time.time()
@@ -66,11 +69,20 @@ class LiveView:
                     self.frame = None  # don't replay a stale frame from last time
                     self.thread = threading.Thread(target=self._run, daemon=True)
                     self.thread.start()
-                self.cond.wait_for(lambda: self.frame is not None and self.seq != seq,
-                                   timeout=1.0)
-                if self.frame is None or self.seq == seq:
+                remaining = self.STALL_STOP - (time.monotonic() - last_new)
+                if remaining > 0:
+                    self.cond.wait_for(lambda: self.frame is not None and self.seq != seq,
+                                       timeout=min(1.0, remaining))
+                if self.frame is not None and self.seq != seq:
+                    seq, last_frame = self.seq, self.frame
+                    last_new = time.monotonic()
+                    frame = last_frame
+                elif time.monotonic() - last_new >= self.STALL_STOP:
+                    return
+                elif last_frame is not None:
+                    frame = last_frame
+                else:
                     continue  # starting up, paused for a capture, or camera gone
-                seq, frame = self.seq, self.frame
             yield frame
 
 
