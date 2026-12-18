@@ -166,6 +166,9 @@ def capture():
 
 @app.get("/api/liveview.mjpg")
 def liveview_stream():
+    if request.headers.get("Sec-Fetch-Site") == "cross-site":
+        return error("live view can't be started from another site", 403)
+
     def gen():
         for frame in liveview.frames():
             yield (b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
