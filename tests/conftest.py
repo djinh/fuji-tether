@@ -15,10 +15,10 @@ except ImportError:
     core_mod = types.ModuleType("usb.core")
     util_mod = types.ModuleType("usb.util")
 
-    class USBError(Exception):
-        def __init__(self, *args, errno=None):
-            super().__init__(*args)
-            self.errno = errno
+    class USBError(OSError):
+        def __init__(self, strerror, error_code=None, errno=None):
+            OSError.__init__(self, errno, strerror)
+            self.backend_error_code = error_code
 
     class USBTimeoutError(USBError):
         pass
