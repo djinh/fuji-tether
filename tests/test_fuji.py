@@ -7,7 +7,8 @@ import usb.core
 
 from fujiptp import fuji
 from fujiptp.fuji import (CameraError, FujiCamera, OP_TerminateOpenCapture,
-                          RC_DeviceBusy, release_from_gvfs)
+                          RC_DeviceBusy, SettingValueError, _shutter,
+                          release_from_gvfs)
 from fujiptp.ptp import (OP_GetDevicePropDesc, OP_GetObject,
                          OP_SetDevicePropValue, PTPError, PTPFramingError)
 
@@ -265,3 +266,46 @@ def test_settings_does_not_swallow_ptp_framing_error():
     assert fake.calls == 2
     assert fake.closed is True
     assert cam.ptp is None
+
+
+@pytest.mark.parametrize("name,value,label", [
+    ("aperture", True, "Aperture"),
+    ("aperture", 1.5, "Aperture"),
+    ("aperture", -1, "Aperture"),
+    ("aperture", 0x10000, "Aperture"),
+    ("exposure_comp", 0x8000, "Exp. comp."),
+    ("shutter", -1, "Shutter"),
+    ("iso", 0x80000000, "ISO"),
+    ("image_size", 123, "Image size"),
+    ("image_size", "x" * 65, "Image size"),
+])
+def test_set_rejects_invalid_value_before_calling_camera(monkeypatch, name, value, label):
+    cam = FujiCamera()
+    monkeypatch.setattr(cam, "_call", lambda fn: pytest.fail("_call should not be invoked"))
+
+    with pytest.raises(SettingValueError, match=label):
+        cam.set(name, value)
+
+
+def test_set_passes_valid_int_to_call(monkeypatch):
+    cam = FujiCamera()
+    seen = []
+
+    class FakeSetPTP:
+        def set_prop(self, code, dtype, value):
+            seen.append((code, dtype, value))
+
+        def get_prop(self, code, dtype):
+            return seen[-1][2]
+
+    monkeypatch.setattr(cam, "_call", lambda fn: fn(FakeSetPTP()))
+    assert cam.set("aperture", 280) == 280
+    assert seen == [(0x5007, fuji.U16, 280)]
+
+
+def test_shutter_handles_zero_and_negative():
+    assert _shutter(0) == "0"
+    assert _shutter(-100) == "-100"
+    assert _shutter(8000) == "1/125"
+    assert _shutter(1_000_000) == "1s"
+    assert _shutter(fuji.SHUTTER_BULB) == "Bulb"

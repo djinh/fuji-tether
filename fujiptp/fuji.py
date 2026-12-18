@@ -42,11 +42,19 @@ SHUTTER_BULB = 0xFFFFFFFF
 RC_DeviceBusy = 0x2019
 
 U16, I16, U32, I32, STR = 4, 3, 6, 5, 0xFFFF
+_INT_RANGES = {
+    U16: (0, 0xFFFF),
+    I16: (-0x8000, 0x7FFF),
+    U32: (0, 0xFFFFFFFF),
+    I32: (-0x80000000, 0x7FFFFFFF),
+}
 
 
 def _shutter(us):
     if us == SHUTTER_BULB:
         return "Bulb"
+    if us <= 0:
+        return str(us)
     if us >= 1_000_000:
         s = us / 1_000_000
         return f"{s:g}s" if s >= 10 else f"{s:.1f}s".replace(".0s", "s")
@@ -95,6 +103,10 @@ READ_ONLY = {"exposure_program", "focus_mode"}
 
 
 class CameraError(Exception):
+    pass
+
+
+class SettingValueError(ValueError):
     pass
 
 
@@ -261,6 +273,13 @@ class FujiCamera:
         if name not in SETTINGS or name in READ_ONLY:
             raise CameraError(f"unknown or read-only setting {name!r}")
         code, dtype, label, fmt = SETTINGS[name]
+        if dtype == STR:
+            if not isinstance(value, str) or len(value) > 64:
+                raise SettingValueError(f"invalid value for {label}")
+        else:
+            lo, hi = _INT_RANGES[dtype]
+            if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
+                raise SettingValueError(f"invalid value for {label}")
 
         def write(ptp):
             self._pause_liveview(ptp)

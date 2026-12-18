@@ -4,6 +4,7 @@ Run:  .venv/bin/python server.py [--host 127.0.0.1] [--port 8080] [--dev]
 """
 import argparse
 import io
+import math
 import os
 import struct
 import threading
@@ -14,7 +15,7 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 from PIL import Image
 
 from fujiptp.atomic import atomic_write
-from fujiptp.fuji import CameraError, FujiCamera
+from fujiptp.fuji import CameraError, FujiCamera, SettingValueError
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CAPTURES = os.path.join(ROOT, "captures")
@@ -96,9 +97,24 @@ def error(msg, code=500):
     return jsonify({"error": msg}), code
 
 
+def json_body():
+    """Return (dict, None) for a JSON object body, or (None, error_response)."""
+    if not request.is_json:
+        return None, error("send JSON (Content-Type: application/json)", 415)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return None, error("the body must be a JSON object", 400)
+    return body, None
+
+
 @app.errorhandler(CameraError)
 def camera_error(e):
     return error(str(e), 503)
+
+
+@app.errorhandler(SettingValueError)
+def setting_value_error(e):
+    return error(str(e), 400)
 
 
 @app.get("/")
@@ -117,7 +133,10 @@ def status():
 
 @app.post("/api/settings/<name>")
 def set_setting(name):
-    value = (request.get_json(silent=True) or {}).get("value")
+    body, err = json_body()
+    if err is not None:
+        return err
+    value = body.get("value")
     if value is None:
         return error("missing value", 400)
     camera.set(name, value)
@@ -126,12 +145,15 @@ def set_setting(name):
 
 @app.post("/api/capture")
 def capture():
-    body = request.get_json(silent=True) or {}
+    body, err = json_body()
+    if err is not None:
+        return err
     bulb = body.get("bulb_seconds")
     if bulb is not None:
-        bulb = float(bulb)
-        if not 0 < bulb <= 3600:
+        if (isinstance(bulb, bool) or not isinstance(bulb, (int, float))
+                or not 0 < bulb <= 3600 or not math.isfinite(bulb)):
             return error("bulb exposure must be between 0 and 3600 s", 400)
+        bulb = float(bulb)
     files = camera.capture(bulb_seconds=bulb)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     saved = []

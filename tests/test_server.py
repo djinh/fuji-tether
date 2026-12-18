@@ -73,3 +73,63 @@ def test_thumb_caches_jpeg_without_dotfiles(tmp_path, monkeypatch):
     entries = os.listdir(thumbs)
     assert entries == [f"{photo_name}.jpg"]
     assert not any(name.startswith(".") for name in entries)
+
+
+def test_capture_rejects_non_json_body(monkeypatch):
+    class FakeCamera:
+        def capture(self, bulb_seconds=None):
+            pytest.fail("camera should not be called")
+
+    monkeypatch.setattr(server, "camera", FakeCamera())
+    resp = server.app.test_client().post("/api/capture", data="{}", content_type="text/plain")
+    assert resp.status_code == 415
+    assert resp.get_json() == {"error": "send JSON (Content-Type: application/json)"}
+
+
+def test_capture_rejects_json_list_body(monkeypatch):
+    class FakeCamera:
+        def capture(self, bulb_seconds=None):
+            pytest.fail("camera should not be called")
+
+    monkeypatch.setattr(server, "camera", FakeCamera())
+    resp = server.app.test_client().post("/api/capture", json=[1, 2])
+    assert resp.status_code == 400
+    assert resp.get_json() == {"error": "the body must be a JSON object"}
+
+
+@pytest.mark.parametrize("bulb", ["5", True])
+def test_capture_rejects_invalid_bulb_seconds(monkeypatch, bulb):
+    class FakeCamera:
+        def capture(self, bulb_seconds=None):
+            pytest.fail("camera should not be called")
+
+    monkeypatch.setattr(server, "camera", FakeCamera())
+    resp = server.app.test_client().post("/api/capture", json={"bulb_seconds": bulb})
+    assert resp.status_code == 400
+    assert resp.get_json() == {"error": "bulb exposure must be between 0 and 3600 s"}
+
+
+def test_settings_rejects_form_body(monkeypatch):
+    class FakeCamera:
+        def set(self, name, value):
+            pytest.fail("camera should not be called")
+
+    monkeypatch.setattr(server, "camera", FakeCamera())
+    resp = server.app.test_client().post(
+        "/api/settings/iso",
+        data="value=800",
+        content_type="application/x-www-form-urlencoded",
+    )
+    assert resp.status_code == 415
+    assert resp.get_json() == {"error": "send JSON (Content-Type: application/json)"}
+
+
+def test_settings_rejects_invalid_value(monkeypatch):
+    class FakeCamera(server.FujiCamera):
+        def _call(self, fn):
+            pytest.fail("camera should not be called")
+
+    monkeypatch.setattr(server, "camera", FakeCamera())
+    resp = server.app.test_client().post("/api/settings/aperture", json={"value": 1.5})
+    assert resp.status_code == 400
+    assert "Aperture" in resp.get_json()["error"]
