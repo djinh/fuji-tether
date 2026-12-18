@@ -166,6 +166,8 @@ def capture():
 
 @app.get("/api/liveview.mjpg")
 def liveview_stream():
+    # Partial guard only: browsers send Sec-Fetch-Site to secure origins (HTTPS, localhost), not to the plain-http
+    # address the Pi is usually served at, so a cross-site <img> there still gets through (see the follow-up issue).
     if request.headers.get("Sec-Fetch-Site") == "cross-site":
         return error("live view can't be started from another site", 403)
 
