@@ -136,8 +136,10 @@ async function api(path, opts = {}) {
 }
 
 // --- status & settings ----------------------------------------------------
+let refreshing = false;
 async function refresh() {
-  if (state.busy || state.editing) return;
+  if (refreshing || state.busy || state.editing) return;
+  refreshing = true;
   try {
     const s = await api("/api/status");
     $("conn").textContent = s.connected ? "connected" : "no camera";
@@ -145,11 +147,18 @@ async function refresh() {
     if (!s.connected) { say(s.error, true); return; }
     $("model").textContent = `${s.model} · fw ${s.firmware}`;
     $("bulb").classList.toggle("show", s.bulb);
-    renderSettings(s.settings);
+    if (!state.busy && !state.editing) renderSettings(s.settings);
   } catch (e) {
     $("conn").textContent = "server offline";
     $("conn").classList.remove("on");
+  } finally {
+    refreshing = false;
   }
+}
+
+async function pollStatus() {
+  await refresh();
+  setTimeout(pollStatus, 3000);
 }
 
 function renderSettings(settings) {
@@ -282,9 +291,8 @@ function openViewer(p) {
   viewer.showModal();
 }
 
-refresh();
+pollStatus();
 loadGallery();
-setInterval(refresh, 3000);
 </script>
 </body>
 </html>
