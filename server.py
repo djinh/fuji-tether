@@ -118,9 +118,16 @@ def issue_liveview_token():
 def take_liveview_token(token):
     if not isinstance(token, str) or not token:
         return False
+    token_bytes = token.encode("utf-8")
     with _lv_tokens_lock:
-        expiry = _lv_tokens.pop(token, None)
-        return expiry is not None and _clock() < expiry
+        matched = None
+        for stored in _lv_tokens:
+            if secrets.compare_digest(stored.encode("utf-8"), token_bytes):
+                matched = stored
+        if matched is None:
+            return False
+        expiry = _lv_tokens.pop(matched)
+        return _clock() < expiry
 
 
 def error(msg, code=500):

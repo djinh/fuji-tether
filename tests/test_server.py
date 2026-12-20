@@ -165,11 +165,14 @@ def test_liveview_rejects_cross_site(monkeypatch):
     assert fake.called
 
 
-@pytest.mark.parametrize("query", ["", "?token=", "?token=not-a-valid-token"])
+@pytest.mark.parametrize(
+    "query", ["", "?token=", "?token=not-a-valid-token", "?token=%C3%A9t%C3%A9"])
 def test_liveview_rejects_missing_empty_or_wrong_token(monkeypatch, query):
     fake = FakeLiveView()
     monkeypatch.setattr(server, "liveview", fake)
-    resp = server.app.test_client().get(f"/api/liveview.mjpg{query}")
+    client = server.app.test_client()
+    get_token(client)
+    resp = client.get(f"/api/liveview.mjpg{query}")
     assert resp.status_code == 403
     assert resp.get_json() == {"error": "live view needs a fresh token from POST /api/liveview"}
     resp.get_data()
@@ -231,6 +234,27 @@ def test_liveview_token_store_is_capped():
     for _ in range(server.LIVEVIEW_TOKEN_MAX + 1):
         get_token(client)
     assert len(server._lv_tokens) <= server.LIVEVIEW_TOKEN_MAX
+
+
+def test_liveview_token_compared_with_compare_digest(monkeypatch):
+    fake = FakeLiveView()
+    monkeypatch.setattr(server, "liveview", fake)
+    real_compare_digest = server.secrets.compare_digest
+    calls = []
+
+    def spy_compare_digest(a, b):
+        calls.append((a, b))
+        return real_compare_digest(a, b)
+
+    monkeypatch.setattr(server.secrets, "compare_digest", spy_compare_digest)
+    client = server.app.test_client()
+    token = get_token(client)
+    resp = client.get(f"/api/liveview.mjpg?token={token}")
+    assert resp.status_code == 200
+    resp.get_data()
+    assert fake.called
+    assert calls
+    assert all(isinstance(a, bytes) and isinstance(b, bytes) for a, b in calls)
 
 
 def test_ui_liveview_fetches_token():
