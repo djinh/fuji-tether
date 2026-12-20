@@ -6,6 +6,7 @@ import argparse
 import io
 import math
 import os
+import secrets
 import struct
 import threading
 import time
@@ -92,6 +93,42 @@ class LiveView:
 
 liveview = LiveView(camera)
 
+LIVEVIEW_TOKEN_TTL = 60.0
+LIVEVIEW_TOKEN_MAX = 32
+_lv_tokens = {}
+_lv_tokens_lock = threading.Lock()
+
+
+def _clock():
+    return time.monotonic()
+
+
+def issue_liveview_token():
+    token = secrets.token_urlsafe(16)
+    with _lv_tokens_lock:
+        now = _clock()
+        for k in [k for k, exp in _lv_tokens.items() if exp <= now]:
+            del _lv_tokens[k]
+        while len(_lv_tokens) >= LIVEVIEW_TOKEN_MAX:
+            del _lv_tokens[min(_lv_tokens, key=_lv_tokens.get)]
+        _lv_tokens[token] = now + LIVEVIEW_TOKEN_TTL
+    return token
+
+
+def take_liveview_token(token):
+    if not isinstance(token, str) or not token:
+        return False
+    token_bytes = token.encode("utf-8")
+    with _lv_tokens_lock:
+        matched = None
+        for stored in _lv_tokens:
+            if secrets.compare_digest(stored.encode("utf-8"), token_bytes):
+                matched = stored
+        if matched is None:
+            return False
+        expiry = _lv_tokens.pop(matched)
+        return _clock() < expiry
+
 
 def error(msg, code=500):
     return jsonify({"error": msg}), code
@@ -164,12 +201,22 @@ def capture():
     return jsonify({"photos": saved})
 
 
+@app.post("/api/liveview")
+def liveview_token():
+    _, err = json_body()
+    if err is not None:
+        return err
+    return jsonify({"token": issue_liveview_token(), "expires_in": int(LIVEVIEW_TOKEN_TTL)})
+
+
 @app.get("/api/liveview.mjpg")
 def liveview_stream():
-    # Partial guard only: browsers send Sec-Fetch-Site to secure origins (HTTPS, localhost), not to the plain-http
-    # address the Pi is usually served at, so a cross-site <img> there still gets through (see the follow-up issue).
+    # The single-use token from POST /api/liveview is the real guard (it works over plain http too);
+    # Sec-Fetch-Site stays first as an extra check so cross-site requests fail without using up a token.
     if request.headers.get("Sec-Fetch-Site") == "cross-site":
         return error("live view can't be started from another site", 403)
+    if not take_liveview_token(request.args.get("token", "")):
+        return error("live view needs a fresh token from POST /api/liveview", 403)
 
     def gen():
         for frame in liveview.frames():

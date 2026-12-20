@@ -53,6 +53,14 @@ switched on. It is disabled on this Pi with
 There is no authentication: anyone who can reach port 80 on your network can
 control the camera and delete captures.
 
+Live view from the command line requires a short-lived token (each token works
+once, within 60 s):
+
+```sh
+curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://<pi-address>/api/liveview
+curl -s 'http://<pi-address>/api/liveview.mjpg?token=<token>' > stream.mjpg
+```
+
 ## Tests
 
 ```sh
