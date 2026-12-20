@@ -14,6 +14,13 @@ from PIL import Image
 import server
 
 
+@pytest.fixture(autouse=True)
+def _clear_liveview_tokens():
+    server._lv_tokens.clear()
+    yield
+    server._lv_tokens.clear()
+
+
 def _make_jpeg(size=(800, 600), color=(12, 34, 56)):
     buf = io.BytesIO()
     Image.new("RGB", size, color).save(buf, format="JPEG", quality=90)
@@ -118,12 +125,23 @@ class FakeLiveView:
         yield b"x"
 
 
+def get_token(client):
+    resp = client.post("/api/liveview", json={})
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data["expires_in"] == 60
+    assert isinstance(data["token"], str) and data["token"]
+    return data["token"]
+
+
 @pytest.mark.parametrize("sec_fetch_site", ["same-origin", "same-site", "none", None])
 def test_liveview_allows_same_or_missing_site(monkeypatch, sec_fetch_site):
     fake = FakeLiveView()
     monkeypatch.setattr(server, "liveview", fake)
+    client = server.app.test_client()
+    token = get_token(client)
     headers = {} if sec_fetch_site is None else {"Sec-Fetch-Site": sec_fetch_site}
-    resp = server.app.test_client().get("/api/liveview.mjpg", headers=headers)
+    resp = client.get(f"/api/liveview.mjpg?token={token}", headers=headers)
     assert resp.status_code == 200
     resp.get_data()
     assert fake.called
@@ -132,12 +150,97 @@ def test_liveview_allows_same_or_missing_site(monkeypatch, sec_fetch_site):
 def test_liveview_rejects_cross_site(monkeypatch):
     fake = FakeLiveView()
     monkeypatch.setattr(server, "liveview", fake)
-    resp = server.app.test_client().get(
-        "/api/liveview.mjpg", headers={"Sec-Fetch-Site": "cross-site"})
+    client = server.app.test_client()
+    token = get_token(client)
+    resp = client.get(
+        f"/api/liveview.mjpg?token={token}", headers={"Sec-Fetch-Site": "cross-site"})
     assert resp.status_code == 403
     assert resp.get_json() == {"error": "live view can't be started from another site"}
     resp.get_data()
     assert not fake.called
+
+    resp = client.get(f"/api/liveview.mjpg?token={token}")
+    assert resp.status_code == 200
+    resp.get_data()
+    assert fake.called
+
+
+@pytest.mark.parametrize("query", ["", "?token=", "?token=not-a-valid-token"])
+def test_liveview_rejects_missing_empty_or_wrong_token(monkeypatch, query):
+    fake = FakeLiveView()
+    monkeypatch.setattr(server, "liveview", fake)
+    resp = server.app.test_client().get(f"/api/liveview.mjpg{query}")
+    assert resp.status_code == 403
+    assert resp.get_json() == {"error": "live view needs a fresh token from POST /api/liveview"}
+    resp.get_data()
+    assert not fake.called
+
+
+def test_liveview_rejects_reused_token(monkeypatch):
+    fake = FakeLiveView()
+    monkeypatch.setattr(server, "liveview", fake)
+    client = server.app.test_client()
+    token = get_token(client)
+
+    resp = client.get(f"/api/liveview.mjpg?token={token}")
+    assert resp.status_code == 200
+    resp.get_data()
+    assert fake.called
+
+    fake.called = False
+    resp = client.get(f"/api/liveview.mjpg?token={token}")
+    assert resp.status_code == 403
+    assert resp.get_json() == {"error": "live view needs a fresh token from POST /api/liveview"}
+    resp.get_data()
+    assert not fake.called
+
+
+def test_liveview_rejects_expired_token(monkeypatch):
+    fake = FakeLiveView()
+    monkeypatch.setattr(server, "liveview", fake)
+    client = server.app.test_client()
+    monkeypatch.setattr(server, "_clock", lambda: 1000.0)
+    token = get_token(client)
+
+    monkeypatch.setattr(server, "_clock", lambda: 1061.0)
+    resp = client.get(f"/api/liveview.mjpg?token={token}")
+    assert resp.status_code == 403
+    assert resp.get_json() == {"error": "live view needs a fresh token from POST /api/liveview"}
+    resp.get_data()
+    assert not fake.called
+
+
+def test_liveview_post_requires_json_object():
+    client = server.app.test_client()
+    resp = client.post("/api/liveview", data="x")
+    assert resp.status_code == 415
+    assert resp.get_json() == {"error": "send JSON (Content-Type: application/json)"}
+
+    resp = client.post("/api/liveview", json=[1, 2])
+    assert resp.status_code == 400
+    assert resp.get_json() == {"error": "the body must be a JSON object"}
+
+
+def test_liveview_tokens_are_unique():
+    client = server.app.test_client()
+    assert get_token(client) != get_token(client)
+
+
+def test_liveview_token_store_is_capped():
+    client = server.app.test_client()
+    for _ in range(server.LIVEVIEW_TOKEN_MAX + 1):
+        get_token(client)
+    assert len(server._lv_tokens) <= server.LIVEVIEW_TOKEN_MAX
+
+
+def test_ui_liveview_fetches_token():
+    with open(os.path.join(server.ROOT, "static", "index.html"), encoding="utf-8") as f:
+        source = f.read()
+    section = source[source.index("// --- live view"):source.index("// --- gallery")]
+    assert '"/api/liveview"' in section
+    assert 'method: "POST"' in section
+    assert "liveview.mjpg?token=" in section
+    assert "liveview.mjpg?t=" not in source
 
 
 def test_ui_shutter_validates_bulb_value():

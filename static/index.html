@@ -242,13 +242,22 @@ function retryLiveView(token) {
   say("Live view interrupted, retrying…", true);
   lvTimer = setTimeout(() => { if (lvOn && token === lvToken) setLiveView(true); }, 2000);
 }
-function setLiveView(on) {
+async function setLiveView(on) {
   lvOn = on;
   const token = ++lvToken;
   clearTimeout(lvTimer);
+  $("lv-toggle").textContent = on ? "Stop live view" : "Start live view";
   const img = $("lv-img");
   if (on) {
-    img.src = "/api/liveview.mjpg?t=" + Date.now();
+    let r;
+    try {
+      r = await api("/api/liveview", { method: "POST", body: "{}" });
+    } catch (e) {
+      if (lvOn && token === lvToken) { say(e.message, true); retryLiveView(token); }
+      return;
+    }
+    if (!lvOn || token !== lvToken) return;
+    img.src = "/api/liveview.mjpg?token=" + encodeURIComponent(r.token);
     img.hidden = false;
     $("lv-ph").hidden = true;
     lvTimer = setTimeout(() => {
@@ -259,7 +268,6 @@ function setLiveView(on) {
     img.hidden = true;
     $("lv-ph").hidden = false;
   }
-  $("lv-toggle").textContent = on ? "Stop live view" : "Start live view";
 }
 $("lv-img").onerror = () => {
   if (lvOn) retryLiveView(lvToken);
