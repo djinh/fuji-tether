@@ -37,6 +37,10 @@ RESPONSE_NAMES = {
     0x201D: "InvalidDevicePropValue", 0x201E: "SessionAlreadyOpen",
 }
 
+# Largest container we accept. A RAF is ~55 MB; a bigger length means the
+# stream is out of step (0xFFFFFFFF also means "unknown length" in ISO 15740).
+MAX_CONTAINER = 256 << 20
+
 # Datatype codes -> struct format
 _SCALAR = {1: "b", 2: "B", 3: "h", 4: "H", 5: "i", 6: "I", 7: "q", 8: "Q"}
 TYPE_STR = 0xFFFF
@@ -99,6 +103,11 @@ def pack_value(dtype, value):
 class PTPDevice:
     """One PTP session over USB. All transactions are serialized by a lock."""
 
+    # Bytes read past the end of the last container: when a DATA container
+    # ends on a packet boundary without a zero-length packet, the same read
+    # can also return the RESP that follows.
+    _rx = b""
+
     def __init__(self, vendor=None, product=None, timeout=10000):
         dev = None
         for d in usb.core.find(find_all=True):
@@ -142,6 +151,7 @@ class PTPDevice:
                 self.ep_in.read(1 << 20, 200)
             except usb.core.USBError:
                 break
+        self._rx = b""
         self.session = False
 
     def usb_reset(self):
@@ -155,16 +165,18 @@ class PTPDevice:
     # --- low level -------------------------------------------------------
 
     def _read_container(self):
-        buf = b""
+        buf, self._rx = self._rx, b""
         for _ in range(4):
-            buf = bytes(self.ep_in.read(1 << 20, self.timeout))
             if buf:
                 break
+            buf = bytes(self.ep_in.read(1 << 20, self.timeout))
         if len(buf) < 12:
             raise PTPFramingError(f"short PTP container header ({len(buf)} bytes)")
         length, ctype, code, tid = struct.unpack_from("<IHHI", buf)
         if length < 12:
             raise PTPFramingError(f"invalid PTP container length ({length})")
+        if length > MAX_CONTAINER:
+            raise PTPFramingError(f"PTP container too large ({length} bytes)")
         chunks, got = [buf], len(buf)
         while got < length:
             # Large objects (55 MB RAFs) must be read in bounded chunks or
@@ -177,6 +189,10 @@ class PTPDevice:
             chunks.append(chunk)
             got += len(chunk)
         buf = b"".join(chunks)
+        # Keep a surplus that can hold a container header for the next read;
+        # fewer bytes are stray padding (libgphoto2 does the same)
+        if got - length >= 12:
+            self._rx = buf[length:]
         return ctype, code, tid, buf[12:length]
 
     def transaction(self, op, params=(), data_out=None):
