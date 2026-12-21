@@ -60,25 +60,39 @@ class PTPFramingError(usb.core.USBError):
         return self.strerror  # pyusb's USBError would show "[Errno None] ..."
 
 
+class PTPPayloadError(Exception):
+    """A complete reply whose data payload is short or malformed. The stream
+    is still in step (the response was read), so the session can stay."""
+
+
 class Reader:
     """Little-endian cursor over a PTP data payload."""
 
     def __init__(self, buf, off=0):
         self.buf, self.off = buf, off
 
+    def _need(self, size, what):
+        if self.off + size > len(self.buf):
+            raise PTPPayloadError(f"short PTP payload: {what} needs {size} bytes "
+                                  f"at offset {self.off} of {len(self.buf)}")
+
     def take(self, fmt):
+        size = struct.calcsize("<" + fmt)
+        self._need(size, fmt)
         v = struct.unpack_from("<" + fmt, self.buf, self.off)
-        self.off += struct.calcsize("<" + fmt)
+        self.off += size
         return v[0] if len(v) == 1 else v
 
     def string(self):
         n = self.take("B")
-        s = self.buf[self.off:self.off + 2 * n].decode("utf-16le").rstrip("\0")
+        self._need(2 * n, "string")
+        s = self.buf[self.off:self.off + 2 * n].decode("utf-16le", "replace").rstrip("\0")
         self.off += 2 * n
         return s
 
     def array(self, fmt):
         n = self.take("I")
+        self._need(n * struct.calcsize("<" + fmt), "array")
         return [self.take(fmt) for _ in range(n)]
 
     def value(self, dtype):
@@ -88,7 +102,7 @@ class Reader:
             return self.take(_SCALAR[dtype])
         if dtype & 0x4000 and (dtype & 0xFF) in _SCALAR:
             return self.array(_SCALAR[dtype & 0xFF])
-        raise ValueError(f"unsupported PTP datatype 0x{dtype:04x}")
+        raise PTPPayloadError(f"unsupported PTP datatype 0x{dtype:04x}")
 
 
 def pack_value(dtype, value):
@@ -107,6 +121,7 @@ class PTPDevice:
     # ends on a packet boundary without a zero-length packet, the same read
     # can also return the RESP that follows.
     _rx = b""
+    RECOVER_READS = 128
 
     def __init__(self, vendor=None, product=None, timeout=10000):
         dev = None
@@ -146,7 +161,7 @@ class PTPDevice:
 
         Note: the X-T3 breaks (EIO on next read) if sent the Still Image class
         'Device Reset' request, so a wedged camera needs usb_reset() instead."""
-        while True:
+        for _ in range(self.RECOVER_READS):  # bounded: a stale RAF is ~55 reads
             try:
                 self.ep_in.read(1 << 20, 200)
             except usb.core.USBError:
@@ -225,7 +240,11 @@ class PTPDevice:
             buf = bytes(self.ep_int.read(64, timeout))
         except usb.core.USBTimeoutError:
             return None
+        if len(buf) < 12:
+            raise PTPFramingError(f"short PTP event ({len(buf)} bytes)")
         length, ctype, code, tid = struct.unpack_from("<IHHI", buf)
+        if length < 12:
+            raise PTPFramingError(f"invalid PTP event length ({length})")
         n = (min(length, len(buf)) - 12) // 4
         return code, list(struct.unpack_from("<%dI" % n, buf, 12))
 

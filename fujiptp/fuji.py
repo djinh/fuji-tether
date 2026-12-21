@@ -21,7 +21,7 @@ import time
 
 import usb.core
 
-from .ptp import PTPDevice, PTPError
+from .ptp import PTPDevice, PTPError, PTPPayloadError
 
 FUJI_VENDOR = 0x04CB
 STILL, LIVE = 0x10000001, 0x10000002
@@ -182,7 +182,7 @@ class FujiCamera:
                                 pass
                             was_reset = True
                     time.sleep(1.5)
-                except PTPError as e:  # e.g. busy right after power-on
+                except (PTPError, PTPPayloadError) as e:  # e.g. busy right after power-on
                     last = e
                     self._drop()
                     time.sleep(1.5)
@@ -242,6 +242,8 @@ class FujiCamera:
                 raise CameraError(f"USB error: {e}") from e
             except PTPError as e:
                 raise CameraError(f"camera error: {e}") from e
+            except PTPPayloadError as e:
+                raise CameraError(f"unexpected reply from camera: {e}") from e
 
     # --- settings --------------------------------------------------------
 
@@ -251,8 +253,8 @@ class FujiCamera:
             for name, (code, _, label, fmt) in SETTINGS.items():
                 try:
                     d = ptp.prop_desc(code)
-                except PTPError:
-                    continue
+                except (PTPError, PTPPayloadError):
+                    continue  # not supported, or a descriptor we can't read
                 opts = d.get("enum")
                 if opts is None and "range" in d:
                     lo, hi, step = d["range"]
@@ -274,8 +276,12 @@ class FujiCamera:
             raise CameraError(f"unknown or read-only setting {name!r}")
         code, dtype, label, fmt = SETTINGS[name]
         if dtype == STR:
-            if not isinstance(value, str) or len(value) > 64:
+            if not isinstance(value, str) or len(value) > 64 or "\0" in value:
                 raise SettingValueError(f"invalid value for {label}")
+            try:
+                value.encode("utf-16le")  # JSON allows unpaired surrogates
+            except UnicodeEncodeError:
+                raise SettingValueError(f"invalid value for {label}") from None
         else:
             lo, hi = _INT_RANGES[dtype]
             if isinstance(value, bool) or not isinstance(value, int) or not lo <= value <= hi:
