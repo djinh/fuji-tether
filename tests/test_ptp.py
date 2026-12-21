@@ -5,7 +5,7 @@ import threading
 import pytest
 import usb.core
 
-from fujiptp.ptp import (CMD, DATA, OP_GetObject, PTPDevice, PTPError,
+from fujiptp.ptp import (CMD, DATA, MAX_CONTAINER, OP_GetObject, PTPDevice, PTPError,
                          PTPFramingError, RC_OK, RESP)
 
 
@@ -86,6 +86,77 @@ def test_read_container_truncated_empty_intermediate_read_raises_framing_error()
         ptp._read_container()
     assert isinstance(exc.value, usb.core.USBError)
     assert not isinstance(exc.value, PTPError)
+
+
+@pytest.mark.parametrize("length", [MAX_CONTAINER + 1, 0xFFFFFFFF])
+def test_read_container_rejects_oversized_length_without_reading_on(length):
+    ptp = _make_ptp([_container(DATA, OP_GetObject, 1, b"x" * 100, length=length)])
+    with pytest.raises(PTPFramingError, match="PTP container too large"):
+        ptp._read_container()
+    assert ptp.ep_in.read_calls == 1
+
+
+def test_read_container_accepts_length_at_bound():
+    # The bound itself is allowed: the chunk loop starts reading
+    ptp = _make_ptp([_container(DATA, OP_GetObject, 1, length=MAX_CONTAINER), b""])
+    with pytest.raises(PTPFramingError, match="truncated"):
+        ptp._read_container()
+
+
+def test_read_container_assembles_multiple_chunks():
+    payload = bytes(range(256)) * 8  # 2048 bytes
+    pkt = _container(DATA, OP_GetObject, 1, payload)
+    ptp = _make_ptp([pkt[:700], pkt[700:1500], pkt[1500:]])
+    assert ptp._read_container() == (DATA, OP_GetObject, 1, payload)
+    assert ptp.ep_in.read_calls == 3
+
+
+def test_resp_in_same_read_as_data_is_kept():
+    # DATA ending on a packet boundary without a ZLP: one read returns DATA+RESP
+    payload = b"\xcd" * 500
+    ptp = _make_ptp([_container(DATA, OP_GetObject, 1, payload)
+                     + _container(RESP, RC_OK, 1, struct.pack("<I", 7)),
+                     _container(RESP, RC_OK, 2)])
+    assert ptp.transaction(OP_GetObject, (1,)) == ([7], payload)
+    assert ptp.ep_in.read_calls == 1
+    # still in step for the next transaction
+    assert ptp.transaction(OP_GetObject, (2,)) == ([], b"")
+    assert ptp.ep_in.read_calls == 2
+
+
+def test_resp_after_last_chunk_is_kept():
+    payload = b"\x11" * 3000
+    pkt = _container(DATA, OP_GetObject, 1, payload)
+    resp = _container(RESP, RC_OK, 1)
+    ptp = _make_ptp([pkt[:1000], pkt[1000:] + resp])
+    assert ptp.transaction(OP_GetObject, (1,)) == ([], payload)
+    assert ptp.ep_in.read_calls == 2
+
+
+def test_surplus_split_inside_next_header_is_completed_by_next_read():
+    resp = _container(RESP, RC_OK, 1, struct.pack("<I", 9))
+    data = _container(DATA, OP_GetObject, 1, b"a" * 20)
+    ptp = _make_ptp([data + resp[:12], resp[12:]])
+    assert ptp.transaction(OP_GetObject, (1,)) == ([9], b"a" * 20)
+
+
+def test_stray_surplus_bytes_are_dropped():
+    data = _container(DATA, OP_GetObject, 1, b"a" * 20)
+    ptp = _make_ptp([data + b"\0\0\0", _container(RESP, RC_OK, 1)])
+    assert ptp.transaction(OP_GetObject, (1,)) == ([], b"a" * 20)
+    assert ptp.ep_in.read_calls == 2
+
+
+def test_recover_clears_surplus():
+    class Drained:
+        def read(self, size, timeout):
+            raise usb.core.USBError("timeout")
+
+    ptp = _make_ptp([])
+    ptp._rx = _container(RESP, RC_OK, 5)
+    ptp.ep_in = Drained()
+    ptp.recover()
+    assert ptp._rx == b""
 
 
 @pytest.mark.skipif(hasattr(usb.core, "__file__"), reason="tests stubbed usb.core.USBError")
