@@ -330,12 +330,18 @@ class FujiCamera:
             self.liveview = False
 
     def stop_liveview(self):
-        if self.connected:
-            self._call(self._pause_liveview)
+        with self.lock:  # checked under the lock, so a dropped camera isn't reconnected
+            if self.ptp and self.liveview:
+                self._call(self._pause_liveview)
 
     def liveview_frame(self, timeout=2.0):
         """Return the next live view JPEG, or None if none arrived in time."""
         def grab(ptp):
+            # Checked under the camera lock: capture() and set() pause live
+            # view, and polling a closed live view would only stall until the
+            # deadline. (Re)open it here instead.
+            if not self.liveview:
+                self.start_liveview()
             handles = ptp.object_handles(LIVE)
             if not handles:
                 return None
@@ -345,8 +351,6 @@ class FujiCamera:
             except PTPError:
                 return None  # frame was being replaced (AccessDenied); try again
             return jpeg
-        if not self.liveview:
-            self.start_liveview()
         deadline = time.time() + timeout
         while time.time() < deadline:
             frame = self._call(grab)

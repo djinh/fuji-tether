@@ -42,8 +42,17 @@ class LiveView:
         self.last_viewer = 0.0
         self.thread = None
 
+    def _idle(self):
+        return time.monotonic() - self.last_viewer >= self.IDLE_STOP
+
     def _run(self):
-        while time.time() - self.last_viewer < self.IDLE_STOP:
+        while True:
+            with self.cond:
+                if self._idle():
+                    # Clear the frame now: a viewer arriving while live view is
+                    # being stopped must not be sent this session's last frame
+                    self.frame = None
+                    break
             try:
                 frame = self.cam.liveview_frame()
                 err = None
@@ -68,7 +77,7 @@ class LiveView:
         started = time.monotonic()
         while True:
             with self.cond:
-                self.last_viewer = time.time()
+                self.last_viewer = time.monotonic()  # not wall time: NTP steps on a Pi
                 if self.thread is None:
                     self.frame = None  # don't replay a stale frame from last time
                     self.thread = threading.Thread(target=self._run, daemon=True)
