@@ -299,3 +299,91 @@ def test_settings_rejects_invalid_value(monkeypatch):
     resp = server.app.test_client().post("/api/settings/aperture", json={"value": 1.5})
     assert resp.status_code == 400
     assert "Aperture" in resp.get_json()["error"]
+
+
+# --- Host check (DNS rebinding) and the status guard ------------------------
+
+@pytest.mark.parametrize("host", [
+    "localhost", "localhost:8080", "127.0.0.1", "192.0.2.10:80", "[::1]", "[::1]:8080",
+    "[fe80::1%eth0]:80", "camera-pi", "camera-pi:8080", "camera-pi.local", "Camera-Pi.LOCAL:80",
+])
+def test_host_allowed(host):
+    assert server.host_allowed(host)
+
+
+@pytest.mark.parametrize("host", [
+    "", "attacker.example", "attacker.example:80", "rebind.attacker.example",
+    "camera-pi.local.attacker.example", "camera-pi.", "[::1", "[::1]x", "[nope]:80",
+    "::1", "a:b:c",
+])
+def test_host_refused(host):
+    assert not server.host_allowed(host)
+
+
+def test_allow_host_option_adds_names(monkeypatch):
+    monkeypatch.setattr(server, "ALLOWED_HOSTS", {"camera.home.arpa"})
+    assert server.host_allowed("camera.home.arpa")
+    assert server.host_allowed("CAMERA.home.arpa:8080")
+    assert not server.host_allowed("other.home.arpa")
+
+
+def test_rebound_host_is_refused_before_any_handler(monkeypatch):
+    called = []
+
+    class FakeCamera:
+        def capture(self, bulb_seconds=None):
+            called.append("capture")
+            return []
+
+    monkeypatch.setattr(server, "camera", FakeCamera())
+    client = server.app.test_client()
+    for method, path, kw in [("post", "/api/capture", {"json": {}}),
+                             ("post", "/api/liveview", {"json": {}}),
+                             ("get", "/api/photos", {}),
+                             ("delete", "/api/photos/x.jpg", {}),
+                             ("get", "/", {})]:
+        resp = getattr(client, method)(path, headers={"Host": "rebind.attacker.example"}, **kw)
+        assert resp.status_code == 403, path
+    assert not called
+    assert not server._lv_tokens
+
+
+class _StatusCamera:
+    def __init__(self):
+        self.calls = 0
+
+    def status(self):
+        self.calls += 1
+        return {"model": "X-T3"}
+
+    def settings(self):
+        return []
+
+
+@pytest.mark.parametrize("headers", [
+    {},  # an <img> or no-cors fetch from another site can't add the header
+    {"X-Fuji-Remote": "0"},
+    {"X-Fuji-Remote": "1", "Sec-Fetch-Site": "cross-site"},
+])
+def test_status_refused_without_ui_header_or_cross_site(monkeypatch, headers):
+    fake = _StatusCamera()
+    monkeypatch.setattr(server, "camera", fake)
+    resp = server.app.test_client().get("/api/status", headers=headers)
+    assert resp.status_code == 403
+    assert fake.calls == 0
+
+
+def test_status_with_ui_header(monkeypatch):
+    fake = _StatusCamera()
+    monkeypatch.setattr(server, "camera", fake)
+    resp = server.app.test_client().get("/api/status", headers={"X-Fuji-Remote": "1"})
+    assert resp.status_code == 200
+    assert resp.get_json()["model"] == "X-T3"
+    assert fake.calls == 1
+
+
+def test_ui_sends_status_header():
+    with open(os.path.join(server.ROOT, "static", "index.html"), encoding="utf-8") as f:
+        source = f.read()
+    helper = source[source.index("async function api("):source.index("// --- status")]
+    assert '"X-Fuji-Remote": "1"' in helper

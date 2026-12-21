@@ -128,7 +128,8 @@ function say(text, isErr = false) {
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     ...opts,
-    headers: opts.body ? { "Content-Type": "application/json" } : {},
+    headers: { "X-Fuji-Remote": "1",
+               ...(opts.body ? { "Content-Type": "application/json" } : {}) },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || res.statusText);

@@ -4,6 +4,7 @@ Run:  .venv/bin/python server.py [--host 127.0.0.1] [--port 8080] [--dev]
 """
 import argparse
 import io
+import ipaddress
 import math
 import os
 import secrets
@@ -134,6 +135,45 @@ def error(msg, code=500):
     return jsonify({"error": msg}), code
 
 
+# Extra host names the app may be reached by (--allow-host), besides the ones
+# host_allowed() always accepts
+ALLOWED_HOSTS = set()
+UI_HEADER = "X-Fuji-Remote"  # sent by static/index.html; see status()
+
+
+def host_allowed(host):
+    """Is this Host header one the app can legitimately be reached by?
+
+    DNS rebinding makes a hostile page same-origin with the app under the
+    attacker's own (public, dotted) host name. So accept only IP literals,
+    localhost, single-label names, mDNS .local names and --allow-host names."""
+    host = (host or "").lower()
+    if host.startswith("["):  # [IPv6] or [IPv6]:port
+        addr, sep, rest = host[1:].partition("]")
+        if not sep or (rest and not rest.startswith(":")):
+            return False
+        try:
+            ipaddress.IPv6Address(addr)
+            return True
+        except ValueError:
+            return False
+    name, _, port = host.partition(":")
+    if not name or ":" in port:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return "." not in name or name.endswith(".local") or name in ALLOWED_HOSTS
+
+
+@app.before_request
+def check_host():
+    if not host_allowed(request.host):
+        return error("unknown host name: start the app with --allow-host for it", 403)
+
+
 def json_body():
     """Return (dict, None) for a JSON object body, or (None, error_response)."""
     if not request.is_json:
@@ -161,6 +201,13 @@ def index():
 
 @app.get("/api/status")
 def status():
+    # A plain GET that wakes the camera (connect, even a USB port reset), so
+    # another site must not be able to send it from an <img> or no-cors fetch:
+    # it can't add a custom header without a CORS preflight, which we never grant.
+    # Sec-Fetch-Site alone isn't enough: browsers don't send it over plain http.
+    if (request.headers.get("Sec-Fetch-Site") == "cross-site"
+            or request.headers.get(UI_HEADER) != "1"):
+        return error(f"status needs the {UI_HEADER}: 1 header", 403)
     try:
         return jsonify({"connected": True, **camera.status(),
                         "settings": camera.settings()})
@@ -304,7 +351,11 @@ def main():
                     help="127.0.0.1 behind nginx, 0.0.0.0 to serve the LAN directly")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--dev", action="store_true", help="use Flask's dev server")
+    ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                    help="a dotted host name the app is reached by (IP addresses, "
+                         "localhost, single-label and .local names always work)")
     args = ap.parse_args()
+    ALLOWED_HOSTS.update(h.lower() for h in args.allow_host)
     os.makedirs(THUMBS, exist_ok=True)
     try:
         camera.connect()
