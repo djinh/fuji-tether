@@ -376,19 +376,24 @@ class FujiCamera:
                 deadline = time.time() + 5
                 while ptp.get_prop(DPC_AFStatus, U16) == 1 and time.time() < deadline:
                     time.sleep(0.05)
+                def press(cc):
+                    ptp.set_prop(DPC_CaptureControl, U16, cc)
+                    ptp.initiate_capture()
                 try:
                     if bulb:
-                        ptp.set_prop(DPC_CaptureControl, U16, CC_BulbOpen)
-                        ptp.initiate_capture()
-                        time.sleep(bulb_seconds)
-                        ptp.set_prop(DPC_CaptureControl, U16, CC_BulbClose)
-                        ptp.initiate_capture()
+                        press(CC_BulbOpen)
+                        # Once the shutter is open it must be closed, whatever
+                        # happens; the camera may answer DeviceBusy at first
+                        try:
+                            time.sleep(bulb_seconds)
+                        finally:
+                            busy_retry(lambda: press(CC_BulbClose))
                     else:
-                        ptp.set_prop(DPC_CaptureControl, U16, CC_Release)
-                        ptp.initiate_capture()
+                        press(CC_Release)
                 except PTPError as e:
                     raise CameraError(f"camera refused to release the shutter: {e}")
-                return self._collect(ptp, 60 + (bulb_seconds or 0))
+                # bulb_seconds only lengthens the wait when it was used
+                return self._collect(ptp, 60 + (bulb_seconds if bulb else 0))
             return self._call(shoot)
 
     def _collect(self, ptp, timeout):
