@@ -53,6 +53,19 @@ switched on. It is disabled on this Pi with
 There is no authentication: anyone who can reach port 80 on your network can
 control the camera and delete captures.
 
+To keep other web sites out (DNS rebinding), the app answers only requests
+addressed to an IP address, `localhost`, a single-label name (`camerapi`) or an
+mDNS name (`camerapi.local`). To reach it by any other name, such as
+`camera.home.arpa`, add `--allow-host camera.home.arpa` to the `ExecStart` line
+of the systemd unit.
+
+`GET /api/status` needs the header `X-Fuji-Remote: 1` (the UI sends it), so
+other sites can't make the app wake the camera:
+
+```sh
+curl -s -H 'X-Fuji-Remote: 1' http://<pi-address>/api/status
+```
+
 Live view from the command line requires a short-lived token (each token works
 once, within 60 s):
 
