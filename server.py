@@ -7,6 +7,7 @@ import io
 import ipaddress
 import math
 import os
+import re
 import secrets
 import struct
 import threading
@@ -165,7 +166,27 @@ def host_allowed(host):
         return True
     except ValueError:
         pass
-    return "." not in name or name.endswith(".local") or name in ALLOWED_HOSTS
+    # A trailing dot (fully qualified) names the same host, but "name." is a
+    # top-level domain, not a single-label local name
+    bare = name[:-1] if name.endswith(".") else name
+    return "." not in name or bare.endswith(".local") or bare in ALLOWED_HOSTS
+
+
+_HOSTNAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
+
+
+def allow_host_name(value):
+    """argparse type for --allow-host: a bare DNS name, lower-cased, without
+    a trailing dot. Ports, schemes and paths are refused, since they would
+    never match a request."""
+    name = value.strip().lower()
+    if name.endswith("."):
+        name = name[:-1]
+    if not _HOSTNAME.fullmatch(name):
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is not a host name: give the bare name, e.g. camera.home.arpa "
+            "(no port, scheme or path)")
+    return name
 
 
 @app.before_request
@@ -352,10 +373,11 @@ def main():
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--dev", action="store_true", help="use Flask's dev server")
     ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                    type=allow_host_name,
                     help="a dotted host name the app is reached by (IP addresses, "
                          "localhost, single-label and .local names always work)")
     args = ap.parse_args()
-    ALLOWED_HOSTS.update(h.lower() for h in args.allow_host)
+    ALLOWED_HOSTS.update(args.allow_host)
     os.makedirs(THUMBS, exist_ok=True)
     try:
         camera.connect()

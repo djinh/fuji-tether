@@ -387,3 +387,50 @@ def test_ui_sends_status_header():
         source = f.read()
     helper = source[source.index("async function api("):source.index("// --- status")]
     assert '"X-Fuji-Remote": "1"' in helper
+
+
+# --- --allow-host values and trailing dots (#30), nginx Host (#29) ----------
+
+@pytest.mark.parametrize("value, name", [
+    ("camera.home.arpa", "camera.home.arpa"),
+    ("Camera.Home.ARPA", "camera.home.arpa"),
+    ("camera.home.arpa.", "camera.home.arpa"),
+    (" camera.lan ", "camera.lan"),
+])
+def test_allow_host_name_normalises(value, name):
+    assert server.allow_host_name(value) == name
+
+
+@pytest.mark.parametrize("value", [
+    "", ".", "camera.home.arpa:80", "http://camera.home.arpa", "camera.home.arpa/",
+    "[::1]", "camera..arpa", "-camera.arpa", "user@camera.arpa", "camera arpa",
+])
+def test_allow_host_name_refuses(value):
+    import argparse
+    with pytest.raises(argparse.ArgumentTypeError, match="not a host name"):
+        server.allow_host_name(value)
+
+
+def test_trailing_dot_host_matches_allow_host_and_local(monkeypatch):
+    monkeypatch.setattr(server, "ALLOWED_HOSTS", {"camera.home.arpa"})
+    assert server.host_allowed("camera.home.arpa.")
+    assert server.host_allowed("camera.home.arpa.:8080")
+    assert server.host_allowed("camerapi.local.")
+    assert not server.host_allowed("attacker.example.")
+
+
+def test_trailing_dot_single_label_is_a_tld_not_local():
+    assert server.host_allowed("camerapi")
+    assert not server.host_allowed("camerapi.")
+    assert not server.host_allowed("example.")
+
+
+def test_nginx_passes_host_on_every_proxied_location():
+    with open(os.path.join(server.ROOT, "deploy", "nginx-fuji-remote.conf"),
+              encoding="utf-8") as f:
+        conf = f.read()
+    blocks = conf.split("location ")[1:]
+    assert blocks
+    for block in blocks:
+        if "proxy_pass" in block:
+            assert "proxy_set_header Host $host;" in block, block.splitlines()[0]
